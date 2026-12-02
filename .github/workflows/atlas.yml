@@ -1,0 +1,96 @@
+# Atlas CI/CD: every push to main rebuilds the map from src/issues/*.json,
+# validates it (tags, wording, point-in-polygon), renders OG images, runs the
+# browser checks, deploys to GitHub Pages, and tags a weekly release.
+name: atlas
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # create the weekly release tag
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Merge every issue file, oldest first (idempotent)
+        run: node tools/merge-issues.mjs
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Playwright (Chromium)
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Render OG images
+        run: python tools/og.py
+
+      - name: Browser checks (8 configurations)
+        run: python tools/check.py > check.log 2>&1 || (cat check.log; exit 1)
+
+      - name: Upload check log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-log
+          path: check.log
+
+      - name: Assemble site
+        run: |
+          mkdir -p _site
+          cp -r index.html about.html .nojekyll assets data issue og _site/
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  release:
+    needs: deploy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag the newest issue as a release (once)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(ls src/issues/*.json | grep -v editorial | sort | tail -1)
+          issue=$(basename "$latest" .json)
+          tag="issue-$issue"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists"; exit 0
+          fi
+          pins=$(node -e "console.log(require('./$latest').pins.length)")
+          total=$(node -e "const fs=require('fs');console.log(fs.readdirSync('src/issues').filter(f=>/^\d{4}-\d{2}-\d{2}\.json$/.test(f)).reduce((n,f)=>n+require('./src/issues/'+f).pins.length,0))")
+          gh release create "$tag" --title "Issue $issue: $pins new problems" \
+            --notes "Added $pins pins from the $issue issue. The map now holds $total problems."
