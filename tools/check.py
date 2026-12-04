@@ -238,7 +238,9 @@ async def check_index(page, base, run, width, shots, tag):
     await page.click('#ticker-pause')
     run.check(await page.evaluate('document.querySelector("#ticker").classList.contains("is-paused")'), 'ticker pause')
     await page.wait_for_timeout(100)
-    await page.evaluate('''() => { const vw = innerWidth; const b = [...document.querySelectorAll('.ticker__item')].find(e => { const r = e.getBoundingClientRect(); const c = (r.left + r.right) / 2; return c > 80 && c < vw - 80; }); b.click(); }''')
+    # pick the item that shows the most on screen; a narrow viewport may have no item centred in it
+    picked = await page.evaluate('''() => { const vw = innerWidth; let best = null, bestW = 0; for (const e of document.querySelectorAll('.ticker__item')) { const r = e.getBoundingClientRect(); const w = Math.min(r.right, vw) - Math.max(r.left, 0); if (w > bestW) { bestW = w; best = e; } } if (!best) return false; best.click(); return true; }''')
+    run.check(picked, 'no ticker item on screen')
     run.check(await drawer_id(page) is not None, 'ticker item did not open a story')
     await esc(page)
     await page.click('#surprise'); await page.wait_for_timeout(150)
